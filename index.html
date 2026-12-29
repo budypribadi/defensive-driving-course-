@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BIB CAMP — 3D Driving Simulator (Double Cabin 4x4 • 12 Aspek PBR &amp; HDR)</title>
+  <style>
+    :root {
+      --background: #0f172a;
+      --card: #1e293b;
+      --sidebar: #162032;
+      --border: #334155;
+      --foreground: #f1f5f9;
+      --muted-foreground: #94a3b8;
+      --primary: #0ea5e9;
+      --primary-foreground: #ffffff;
+      --secondary: #334155;
+      --secondary-foreground: #f1f5f9;
+      --error: #ef4444;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: var(--background); color: var(--foreground);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      user-select: none; -webkit-user-select: none;
+    }
+    .viewer-shell { position: relative; width: 100vw; height: 100vh; overflow: hidden; }
+    #gl-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    #gl-canvas.orbit-cursor { cursor: grab; }
+    #gl-canvas.orbit-cursor:active { cursor: grabbing; }
+    #poi-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 20; display: none; }
+    .poi-pin {
+      position: absolute; transform: translate(-50%, -100%); pointer-events: auto;
+      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+      padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: rgba(15, 23, 42, 0.88); color: var(--foreground);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45); cursor: pointer;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .poi-pin:hover { transform: translate(-50%, -108%) scale(1.05); z-index: 30; }
+    .poi-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex-shrink: 0; }
+    .hidden { display: none !important; }
+
+    /* Sleek Collapsible Studio & 12-Aspect Graphics Drawer (sits neatly below dcgk Camera/Sound buttons) */
+    .studio-dock {
+      position: fixed; top: 72px; left: 14px; z-index: 9996;
+      display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+      max-width: 292px; pointer-events: none;
+    }
+    .studio-dock > * { pointer-events: auto; }
+    .studio-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .studio-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+      border: 1.5px solid rgba(255, 255, 255, 0.25);
+      background: rgba(15, 23, 42, 0.88); color: #f8fafc;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); cursor: pointer;
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .studio-btn:hover { border-color: #38bdf8; }
+    .studio-btn.active { background: #0284c7; border-color: #38bdf8; color: #ffffff; }
+    .studio-badge {
+      padding: 4px 8px; border-radius: 6px; font-size: 10.5px; font-family: monospace; font-weight: 700;
+      border: 1px solid var(--border); background: rgba(15, 23, 42, 0.92); color: #facc15;
+    }
+    .studio-panel {
+      width: 282px; max-height: calc(100vh - 280px); overflow-y: auto;
+      background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 12px; padding: 12px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      display: flex; flex-direction: column; gap: 10px; font-size: 11.5px;
+    }
+    .studio-sec-title { font-size: 10.5px; font-weight: 700; color: var(--muted-foreground); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 5px; }
+    .btn-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; }
+    .btn-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+    .btn-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    .ui-chip {
+      padding: 5px 6px; border-radius: 6px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: rgba(30, 41, 59, 0.9); color: var(--foreground);
+      cursor: pointer; text-align: center; transition: all 0.14s ease;
+    }
+    .ui-chip:hover { border-color: #38bdf8; }
+    .ui-chip.is-active { background: var(--primary); border-color: #38bdf8; color: #ffffff; }
+    .slider-list { display: flex; flex-direction: column; gap: 7px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .slider-item { display: flex; flex-direction: column; gap: 3px; }
+    .slider-head { display: flex; justify-content: space-between; color: var(--muted-foreground); font-size: 11px; }
+    .slider-val { font-family: monospace; color: var(--foreground); font-weight: 600; }
+    input[type="range"].gfx-slider { width: 100%; accent-color: var(--primary); height: 4px; cursor: pointer; }
+    .telemetry-box {
+      padding-top: 8px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 3px;
+      font-family: monospace; font-size: 10.5px; color: var(--muted-foreground);
+    }
+    .telemetry-row { display: flex; justify-content: space-between; gap: 8px; }
+    .telemetry-row strong { color: var(--foreground); font-weight: 600; }
+
+    /* Optional POI Detail Card (visible when user clicks a POI pin in Free Cam mode) */
+    #poi-card {
+      position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
+      width: min(340px, calc(100vw - 32px)); z-index: 9994;
+      background: rgba(15, 23, 42, 0.94); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+      backdrop-filter: blur(10px);
+    }
+    .poi-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .poi-zone-tag {
+      display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;
+      background: var(--secondary); color: #e2e8f0; margin-bottom: 4px;
+    }
+    #poi-title { margin: 0; font-size: 14px; font-weight: 700; }
+    #poi-close {
+      padding: 2px 7px; border-radius: 5px; border: 1px solid var(--border);
+      background: transparent; color: var(--muted-foreground); cursor: pointer;
+    }
+    #poi-desc { margin: 6px 0 0; font-size: 12px; color: var(--muted-foreground); line-height: 1.45; }
+    #poi-coords { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border); font-family: monospace; font-size: 11px; color: var(--muted-foreground); }
+  </style>
+</head>
+<body>
+  <main class="viewer-shell">
+    <canvas id="gl-canvas"></canvas>
+    <div id="poi-layer"></div>
+
+    <!-- Collapsible Studio & 12-Aspect Graphics Control Dock (Default: Collapsed) -->
+    <div class="studio-dock">
+      <div class="studio-row">
+        <button id="gfx-panel-toggle" class="studio-btn" title="Pengaturan Grafis 12 Aspek &amp; Mode Kamera">
+          <span>⚙ Grafis &amp; Mode</span>
+          <span id="gfx-panel-chevron">▾</span>
+        </button>
+        <span id="compare-badge" class="studio-badge hidden">BEFORE (DASAR)</span>
+      </div>
+
+      <div id="gfx-panel-body" class="studio-panel hidden">
+        <!-- Driving vs Free Orbit Mode Switch -->
+        <div>
+          <div class="studio-sec-title">Mode Kamera &amp; Kontrol</div>
+          <div class="btn-grid-2">
+            <button id="btn-mode-drive" class="ui-chip is-active">Double Cabin</button>
+            <button id="btn-mode-orbit" class="ui-chip">Free Orbit</button>
+          </div>
+        </div>
+
+        <!-- Quick Orbit Presets (auto-switches to Free Orbit when clicked) -->
+        <div>
+          <div class="studio-sec-title">Preset Sudut Map</div>
+          <div class="btn-grid-3">
+            <button data-cam="gate" class="cam-btn ui-chip">Gerbang</button>
+            <button data-cam="iso" class="cam-btn ui-chip">Isometrik</button>
+            <button data-cam="top" class="cam-btn ui-chip">Tampak Atas</button>
+            <button data-cam="brands" class="cam-btn ui-chip">SBUX/RCH</button>
+            <button data-cam="wash_pad" class="cam-btn ui-chip">Wash Pad</button>
+            <button data-cam="water" class="cam-btn ui-chip">Camp Pool</button>
+          </div>
+        </div>
+
+        <!-- Time of Day -->
+        <div>
+          <div class="studio-sec-title">Waktu &amp; Pencahayaan</div>
+          <div class="btn-grid-3">
+            <button data-time="day" class="time-btn ui-chip is-active">Siang</button>
+            <button data-time="sunset" class="time-btn ui-chip">Senja</button>
+            <button data-time="night" class="time-btn ui-chip">Malam</button>
+          </div>
+        </div>
+
+        <!-- Before / After 12-Aspect Comparison -->
+        <div>
+          <div class="studio-sec-title">Perbandingan Visual (12 Aspek)</div>
+          <div class="btn-grid-2">
+            <button data-compare="before" class="compare-btn ui-chip">Before (Dasar)</button>
+            <button data-compare="after" class="compare-btn ui-chip is-active">After (F1–F4)</button>
+          </div>
+        </div>
+
+        <!-- Quality Presets -->
+        <div>
+          <div class="studio-sec-title">Preset Kualitas PBR &amp; HDR</div>
+          <div class="btn-grid-4">
+            <button data-preset="low" class="preset-btn ui-chip">Low</button>
+            <button data-preset="medium" class="preset-btn ui-chip">Med</button>
+            <button data-preset="high" class="preset-btn ui-chip is-active">High</button>
+            <button data-preset="ultra" class="preset-btn ui-chip">Ultra</button>
+          </div>
+        </div>
+
+        <!-- Shader Inspection Modes -->
+        <div>
+          <div class="studio-sec-title">Inspeksi Shader</div>
+          <div class="btn-grid-3">
+            <button data-mode="pbr" class="mode-btn ui-chip is-active">PBR</button>
+            <button data-mode="normal" class="mode-btn ui-chip">Normal</button>
+            <button data-mode="roughness" class="mode-btn ui-chip">Rough</button>
+            <button data-mode="noise" class="mode-btn ui-chip">Noise</button>
+            <button data-mode="graybox" class="mode-btn ui-chip">Graybox</button>
+            <button data-mode="wire" class="mode-btn ui-chip">Wire</button>
+          </div>
+        </div>
+
+        <!-- Real-Time Sliders -->
+        <div class="slider-list">
+          <label class="slider-item">
+            <div class="slider-head"><span>Exposure (ACES)</span><span id="ctrl-exposure-val" class="slider-val">1.05</span></div>
+            <input id="ctrl-exposure" type="range" min="0.60" max="1.80" step="0.01" value="1.05" class="gfx-slider" />
+          </label>
+          <label class="slider-item">
+            <div class="slider-head"><span>Fog Density</span><span id="ctrl-fog-val" class="slider-val">0.0022</span></div>
+            <input id="ctrl-fog" type="range" min="0.0000" max="0.0060" step="0.0001" value="0.0022" class="gfx-slider" />
+          </label>
+          <label class="slider-item">
+            <div class="slider-head"><span>Bloom Strength</span><span id="ctrl-bloom-val" class="slider-val">0.42</span></div>
+            <input id="ctrl-bloom" type="range" min="0.00" max="1.20" step="0.02" value="0.42" class="gfx-slider" />
+          </label>
+          <label class="slider-item">
+            <div class="slider-head"><span>Shadow Softness</span><span id="ctrl-shadow-val" class="slider-val">1.85</span></div>
+            <input id="ctrl-shadow" type="range" min="0.50" max="3.50" step="0.05" value="1.85" class="gfx-slider" />
+          </label>
+          <label class="slider-item">
+            <div class="slider-head"><span>Water Clarity</span><span id="ctrl-clarity-val" class="slider-val">100%</span></div>
+            <input id="ctrl-clarity" type="range" min="0.30" max="2.20" step="0.05" value="1.00" class="gfx-slider" />
+          </label>
+          <label class="slider-item">
+            <div class="slider-head"><span>Wave Height</span><span id="ctrl-wave-val" class="slider-val">100%</span></div>
+            <input id="ctrl-wave" type="range" min="0.15" max="2.20" step="0.05" value="1.00" class="gfx-slider" />
+          </label>
+        </div>
+
+        <!-- Utility Buttons -->
+        <div class="btn-grid-3">
+          <button id="btn-pois" class="ui-chip">POI: OFF</button>
+          <button id="btn-orbit" class="ui-chip">Auto Orbit</button>
+          <button id="btn-download-glb" class="ui-chip">Export .GLB</button>
+        </div>
+
+        <!-- Live Telemetry -->
+        <div class="telemetry-box">
+          <div class="telemetry-row"><span>TRIS</span><strong id="stat-tris">—</strong></div>
+          <div class="telemetry-row"><span>POST HDR</span><strong id="stat-hdr">—</strong></div>
+          <div class="telemetry-row"><span>SHADOW/ATMOS</span><strong id="stat-shadow">—</strong></div>
+          <div class="telemetry-row"><span>WATER FBO</span><strong id="stat-fbo">—</strong></div>
+          <div class="telemetry-row"><span>FPS</span><strong id="stat-fps">60</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="poi-card" class="hidden">
+      <div class="poi-card-top">
+        <div>
+          <span id="poi-zone" class="poi-zone-tag"></span>
+          <h2 id="poi-title"></h2>
+        </div>
+        <button id="poi-close">✕</button>
+      </div>
+      <p id="poi-desc"></p>
+      <div id="poi-coords"></div>
+    </div>
+  </main>
+
+  <!-- 1. Three.js-Compatible Bridge & Double Cabin Gameplay Kit (Sejajar dengan index.html) -->
+  <script src="./graphics/threeWebGLBridge.js"></script>
+  <script src="./double_cabin_gameplay_kit.js"></script>
+
+  <!-- 2. Modular Phase 1–4 12-Aspect PBR & HDR Graphics Pipeline -->
+  <script src="./graphics/renderPreset12Aspek.js"></script>
+  <script src="./graphics/roadNetwork.js"></script>
+  <script src="./graphics/proceduralTextures.js"></script>
+  <script src="./graphics/terrainDisplacement.js"></script>
+  <script src="./graphics/surfaceShaders.js"></script>
+  <script src="./graphics/waterGlassPipeline.js"></script>
+  <script src="./graphics/lightingAtmosphere.js"></script>
+  <script src="./graphics/skyAtmosphere.js"></script>
+  <script src="./graphics/postProcessPipeline.js"></script>
+  <script src="./graphics/sceneViewerApp.js"></script>
+  <script>window.initBIBViewer();</script>
+</body>
+</html>
