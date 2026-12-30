@@ -2,19 +2,13 @@
  * ============================================================================
  * DOUBLE CABIN GAMEPLAY KIT (Plug-and-Play Module for Any Three.js Map)
  * ============================================================================
- * Cara pakai singkat untuk Agen AI:
- * 1. Muat file ini setelah Three.js (<script src="double_cabin_gameplay_kit.js"></script>)
- *    atau import sebagai modul.
- * 2. Panggil `const game = window.DoubleCabinGameplay.mount({ scene, camera, renderer, ... })`
- * 3. Di dalam loop animasi map Anda (`requestAnimationFrame`), panggil `game.update(dt)`.
- *
- * Fitur otomatis yang langsung aktif tanpa mengubah layout map Anda:
- * - Unit 3D Double Cabin Putih 4x4 (lampu LED, rotary beacon atap, lampu rem/mundur, roda belok & berputar)
- * - HUD lengkap: Setir interaktif, Pedal Gas/Rem, Tuas Gigi D/R, Mode 1x/2x/3x, Kamera (3 sudut),
- *   Penghitung Hit, Jeda, Ulangi, Status Misi, Modal Mulai/Jeda/Hasil, & Minimap
- * - Audio sintetis Web Audio API (mesin, beep mundur, benturan, checkpoint, menang/gagal)
- * - Sistem tabrakan fleksibel: terima array mesh Three.js (`colliderMeshes`) ATAU kotak koordinat (`obstacleBoxes`)
- * - Mendukung medan tidak rata lewat callback opsional `getGroundHeight(x, z)`
+ * Upgraded with Apple Design Fluid Interfaces & Automotive Spring Physics:
+ * - Translucent Frosted Glass HUD (backdrop-filter blur + specular top edge,
+ *   instant pointer-down press feedback, reduced-motion/transparency/contrast)
+ * - 2nd-order Spring-Damped Follow Camera (independent X/Y/Z springs for pos
+ *   & look target, velocity handoff, seamless mode switching)
+ * - Dynamic Double Cabin Suspension (body roll, brake/accel pitch, heave)
+ * - Steering Wheel Grab Offset + Rubber-Banding + Interruptible Spring Return
  * ============================================================================
  */
 (function (global) {
@@ -23,191 +17,396 @@
   const STYLE_ID = 'dcgk-hud-styles';
   const ROOT_ID = 'dcgk-hud-root';
 
+  // --------------------------------------------------------------------------
+  // Apple Design Fluid Motion Primitives (Damping + Response Spring & Rubberband)
+  // --------------------------------------------------------------------------
+  function stepSpring(val, vel, target, damping, response, dt) {
+    const omega = (2 * Math.PI) / Math.max(0.06, response);
+    const subSteps = 2;
+    const h = dt / subSteps;
+    let x = val;
+    let v = vel;
+    for (let i = 0; i < subSteps; i++) {
+      const accel = omega * omega * (target - x) - 2 * damping * omega * v;
+      v += accel * h;
+      x += v * h;
+    }
+    return [x, v];
+  }
+
+  function rubberband(overshoot, dimension, constant = 0.55) {
+    return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
+  }
+
+  function prefersReducedMotion() {
+    return typeof global.matchMedia === 'function' && global.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
   const HUD_CSS = `
     #${ROOT_ID} {
       position: fixed;
       inset: 0;
       pointer-events: none;
       z-index: 9990;
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto, sans-serif;
+      font-optical-sizing: auto;
+      -webkit-font-smoothing: antialiased;
+      color: rgba(248, 250, 252, 0.96);
       user-select: none;
       -webkit-user-select: none;
       touch-action: none;
+      --glass-bg: rgba(18, 24, 34, 0.52);
+      --glass-bg-heavy: rgba(14, 20, 30, 0.72);
+      --glass-border: rgba(255, 255, 255, 0.16);
+      --glass-top: rgba(255, 255, 255, 0.30);
+      --glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+      --accent-blue: #0a84ff;
+      --accent-teal: #30d158;
+      --accent-amber: #ffd60a;
+      --accent-red: #ff453a;
     }
     #${ROOT_ID} * { box-sizing: border-box; }
+
     #${ROOT_ID} .dcgk-hit-flash {
       position: fixed; inset: 0; pointer-events: none;
-      box-shadow: inset 0 0 90px 28px rgba(239, 68, 68, 0.85);
-      background: rgba(239, 68, 68, 0.16);
-      opacity: 0; transition: opacity 0.18s ease-out; z-index: 9991;
+      box-shadow: inset 0 0 96px 24px rgba(255, 69, 58, 0.72);
+      background: rgba(255, 69, 58, 0.12);
+      opacity: 0; transition: opacity 200ms ease-out; z-index: 9991;
     }
     #${ROOT_ID} .dcgk-hit-flash.active { opacity: 1; }
+
     #${ROOT_ID} .dcgk-toast {
       position: fixed; top: 72px; left: 50%;
-      transform: translateX(-50%) translateY(-10px);
-      background: rgba(12, 18, 28, 0.9); border: 1px solid rgba(255,255,255,0.2);
+      transform: translateX(-50%) translateY(-8px) scale(0.96);
+      background: var(--glass-bg-heavy);
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      backdrop-filter: blur(24px) saturate(190%);
+      -webkit-backdrop-filter: blur(24px) saturate(190%);
       border-radius: 999px; padding: 8px 18px; font-size: 13px; font-weight: 600;
-      color: #f8fafc; opacity: 0; pointer-events: none;
-      transition: opacity 0.2s ease, transform 0.2s ease; z-index: 9995; white-space: nowrap;
+      letter-spacing: 0.005em;
+      color: rgba(248, 250, 252, 0.96); opacity: 0; pointer-events: none;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      transition: opacity 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 9995; white-space: nowrap;
     }
-    #${ROOT_ID} .dcgk-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-    #${ROOT_ID} .dcgk-toast.danger { border-color: rgba(239,68,68,0.85); color: #fecaca; }
-    #${ROOT_ID} .dcgk-toast.success { border-color: rgba(34,197,94,0.85); color: #bbf7d0; }
+    #${ROOT_ID} .dcgk-toast.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+    #${ROOT_ID} .dcgk-toast.danger { border-color: rgba(255, 69, 58, 0.55); color: #ffd4d1; }
+    #${ROOT_ID} .dcgk-toast.success { border-color: rgba(48, 209, 88, 0.55); color: #d1fae5; }
 
     #${ROOT_ID} .dcgk-interactive { pointer-events: auto; }
+
+    /* Translucent Frosted Glass Circular Controls */
     #${ROOT_ID} .dcgk-circle-btn {
-      width: 48px; height: 48px; border-radius: 50%;
-      background: radial-gradient(circle at 30% 30%, rgba(45,55,72,0.92), rgba(15,20,28,0.94));
-      border: 2.5px solid rgba(255,255,255,0.82);
-      box-shadow: 0 4px 14px rgba(0,0,0,0.55);
-      color: #fff; display: flex; align-items: center; justify-content: center;
-      cursor: pointer; transition: transform 0.1s ease, border-color 0.15s ease;
+      width: 46px; height: 46px; border-radius: 50%;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      box-shadow: var(--glass-shadow);
+      color: #fff; font-size: 17px;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer;
+      transition: transform 100ms ease-out, background 150ms ease, border-color 150ms ease;
     }
-    #${ROOT_ID} .dcgk-circle-btn:hover { border-color: #38bdf8; }
-    #${ROOT_ID} .dcgk-circle-btn:active { transform: scale(0.92); }
+    #${ROOT_ID} .dcgk-circle-btn:hover { background: var(--glass-bg-heavy); border-color: rgba(255, 255, 255, 0.28); }
+    #${ROOT_ID} .dcgk-circle-btn:active { transform: scale(0.93); }
 
     #${ROOT_ID} .dcgk-top-left {
       position: fixed; top: 14px; left: 14px; display: flex; gap: 10px;
     }
     #${ROOT_ID} .dcgk-speed-col {
       position: fixed; left: 16px; top: 50%; transform: translateY(-68%);
-      display: flex; flex-direction: column; gap: 10px;
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 6px; border-radius: 999px;
+      background: rgba(16, 22, 32, 0.40);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-top-color: rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
     }
     #${ROOT_ID} .dcgk-speed-btn {
-      width: 46px; height: 46px; border-radius: 50%;
-      background: radial-gradient(circle at 35% 30%, rgba(30,38,48,0.9), rgba(10,14,20,0.94));
-      border: 2px solid rgba(148,163,184,0.5); color: #cbd5e1;
-      font-size: 14px; font-weight: 800; cursor: pointer;
+      width: 40px; height: 40px; border-radius: 50%;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid transparent;
+      color: rgba(226, 232, 240, 0.8);
+      font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums;
+      cursor: pointer;
       display: flex; align-items: center; justify-content: center;
-      box-shadow: 0 3px 10px rgba(0,0,0,0.5); transition: all 0.15s ease;
+      transition: transform 100ms ease-out, background 150ms ease, color 150ms ease, box-shadow 150ms ease;
     }
+    #${ROOT_ID} .dcgk-speed-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+    #${ROOT_ID} .dcgk-speed-btn:active { transform: scale(0.92); }
     #${ROOT_ID} .dcgk-speed-btn.active {
-      border-color: #2dd4bf; color: #5eead4;
-      box-shadow: 0 0 14px rgba(45,212,191,0.7); transform: scale(1.06);
+      background: rgba(10, 132, 255, 0.88);
+      border-color: rgba(255, 255, 255, 0.35);
+      color: #ffffff;
+      box-shadow: 0 4px 14px rgba(10, 132, 255, 0.45);
     }
 
+    /* Dynamic Island-style Mission & Telemetry Pill */
     #${ROOT_ID} .dcgk-mission-strip {
       position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
-      background: rgba(12,18,28,0.84); border: 1px solid rgba(255,255,255,0.16);
-      border-radius: 999px; padding: 7px 16px; display: flex; align-items: center;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      backdrop-filter: blur(24px) saturate(190%);
+      -webkit-backdrop-filter: blur(24px) saturate(190%);
+      border-radius: 999px; padding: 8px 18px; display: flex; align-items: center;
       gap: 12px; font-size: 12.5px; font-weight: 600; white-space: nowrap;
-      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+      letter-spacing: 0.005em;
+      box-shadow: var(--glass-shadow);
     }
     #${ROOT_ID} .dcgk-dot {
-      width: 8px; height: 8px; border-radius: 50%; background: #38bdf8;
-      box-shadow: 0 0 8px #38bdf8; flex-shrink: 0;
+      width: 8px; height: 8px; border-radius: 50%; background: var(--accent-teal);
+      box-shadow: 0 0 10px rgba(48, 209, 88, 0.8); flex-shrink: 0;
     }
-    #${ROOT_ID} .dcgk-sep { color: rgba(255,255,255,0.25); }
-    #${ROOT_ID} .dcgk-speed-read { color: #38bdf8; font-variant-numeric: tabular-nums; min-width: 56px; text-align: right; }
+    #${ROOT_ID} .dcgk-sep { color: rgba(255, 255, 255, 0.22); }
+    #${ROOT_ID} #dcgk-time { font-variant-numeric: tabular-nums; color: rgba(226, 232, 240, 0.88); }
+    #${ROOT_ID} .dcgk-speed-read {
+      color: #60a5fa; font-weight: 700; font-variant-numeric: tabular-nums;
+      min-width: 60px; text-align: right;
+    }
 
     #${ROOT_ID} .dcgk-top-right {
       position: fixed; top: 14px; right: 14px; display: flex; align-items: flex-start; gap: 10px;
     }
     #${ROOT_ID} .dcgk-hit-box {
-      min-width: 136px; height: 44px; padding: 0 14px;
-      background: linear-gradient(180deg, rgba(16,20,26,0.92), rgba(8,11,15,0.95));
-      border: 2px solid #d97706; border-radius: 6px;
+      min-width: 118px; height: 46px; padding: 0 16px;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      border-radius: 999px;
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      font-size: 15px; font-weight: 700; box-shadow: 0 4px 14px rgba(0,0,0,0.55);
+      font-size: 13px; font-weight: 600; color: rgba(226, 232, 240, 0.85);
+      box-shadow: var(--glass-shadow);
+      transition: background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
     }
-    #${ROOT_ID} .dcgk-hit-val { color: #facc15; font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
-    #${ROOT_ID} .dcgk-hit-box.danger { border-color: #ef4444; box-shadow: 0 0 18px rgba(239,68,68,0.65); }
-    #${ROOT_ID} .dcgk-hit-box.danger .dcgk-hit-val { color: #f87171; }
+    #${ROOT_ID} .dcgk-hit-val {
+      color: var(--accent-amber); font-size: 15px; font-weight: 800;
+      font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+    }
+    #${ROOT_ID} .dcgk-hit-box.danger {
+      background: rgba(68, 18, 22, 0.68);
+      border-color: rgba(255, 69, 58, 0.55);
+      box-shadow: 0 8px 24px rgba(255, 69, 58, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+    #${ROOT_ID} .dcgk-hit-box.danger .dcgk-hit-val { color: #ff6961; }
     #${ROOT_ID} .dcgk-right-stack { display: flex; flex-direction: column; gap: 10px; }
 
+    /* Frosted Glass Gear Selector */
     #${ROOT_ID} .dcgk-gear-box {
       position: fixed; right: 16px; top: 46%; transform: translateY(-50%);
-      width: 68px; height: 128px; border-radius: 12px;
-      background: linear-gradient(145deg, #f1f5f9, #cbd5e1 65%, #94a3b8);
-      border: 2px solid #475569; box-shadow: 0 6px 18px rgba(0,0,0,0.55);
+      width: 66px; height: 124px; border-radius: 20px;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      backdrop-filter: blur(24px) saturate(190%);
+      -webkit-backdrop-filter: blur(24px) saturate(190%);
+      box-shadow: var(--glass-shadow);
       display: flex; align-items: center; justify-content: space-between;
-      padding: 12px 10px; cursor: pointer;
+      padding: 12px 11px; cursor: pointer;
+      transition: transform 100ms ease-out, background 150ms ease, border-color 150ms ease;
     }
+    #${ROOT_ID} .dcgk-gear-box:hover { background: var(--glass-bg-heavy); }
+    #${ROOT_ID} .dcgk-gear-box:active { transform: translateY(-50%) scale(0.95); }
     #${ROOT_ID} .dcgk-gear-labels {
       display: flex; flex-direction: column; justify-content: space-between;
-      height: 100%; padding: 4px 0; font-size: 16px; font-weight: 900; color: #1e293b;
+      height: 100%; padding: 6px 0; font-size: 15px; font-weight: 800;
+      color: rgba(203, 213, 225, 0.45);
     }
-    #${ROOT_ID} .dcgk-gear-labels .active-d { color: #0284c7; transform: scale(1.15); }
-    #${ROOT_ID} .dcgk-gear-labels .active-r { color: #dc2626; transform: scale(1.15); }
+    #${ROOT_ID} .dcgk-gear-labels span { transition: color 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+    #${ROOT_ID} .dcgk-gear-labels .active-d { color: #38bdf8; transform: scale(1.12); text-shadow: 0 0 10px rgba(56, 189, 248, 0.55); }
+    #${ROOT_ID} .dcgk-gear-labels .active-r { color: #ff6961; transform: scale(1.12); text-shadow: 0 0 10px rgba(255, 69, 58, 0.55); }
     #${ROOT_ID} .dcgk-gear-slot {
-      position: relative; width: 22px; height: 100%; background: #1e293b; border-radius: 8px;
+      position: relative; width: 20px; height: 100%;
+      background: rgba(0, 0, 0, 0.38);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 999px;
     }
     #${ROOT_ID} .dcgk-gear-knob {
-      position: absolute; left: -5px; top: 6px; width: 32px; height: 28px; border-radius: 7px;
-      background: linear-gradient(180deg, #475569, #1e293b 55%, #0f172a);
-      border: 1.5px solid #94a3b8; transition: top 0.18s cubic-bezier(0.34,1.56,0.64,1);
+      position: absolute; left: -5px; top: 5px; width: 28px; height: 34px; border-radius: 10px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.14));
+      border: 1px solid rgba(255, 255, 255, 0.42);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+      transition: top 260ms cubic-bezier(0.22, 1.18, 0.36, 1), border-color 180ms ease, background 180ms ease;
     }
-    #${ROOT_ID} .dcgk-gear-box.reverse .dcgk-gear-knob { top: 66px; border-color: #f87171; }
+    #${ROOT_ID} .dcgk-gear-box.reverse .dcgk-gear-knob {
+      top: 59px;
+      background: linear-gradient(180deg, rgba(255, 69, 58, 0.72), rgba(220, 38, 38, 0.48));
+      border-color: rgba(255, 160, 154, 0.75);
+    }
 
+    /* Steering Wheel with Subtle Glass Backdrop Halo */
     #${ROOT_ID} .dcgk-wheel-wrap {
-      position: fixed; left: 18px; bottom: 16px; width: 154px; height: 154px;
+      position: fixed; left: 18px; bottom: 16px; width: 156px; height: 156px;
+      border-radius: 50%;
+      background: rgba(16, 22, 32, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(14px) saturate(160%);
+      -webkit-backdrop-filter: blur(14px) saturate(160%);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      padding: 6px;
       cursor: grab; touch-action: none;
+      transition: border-color 150ms ease, box-shadow 150ms ease;
     }
-    #${ROOT_ID} .dcgk-wheel-wrap svg { width: 100%; height: 100%; filter: drop-shadow(0 8px 16px rgba(0,0,0,0.65)); }
+    #${ROOT_ID} .dcgk-wheel-wrap.grabbing {
+      cursor: grabbing;
+      border-color: rgba(56, 189, 248, 0.55);
+      box-shadow: 0 14px 36px rgba(10, 132, 255, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+    #${ROOT_ID} .dcgk-wheel-wrap svg {
+      width: 100%; height: 100%;
+      filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
+      will-change: transform;
+    }
 
+    /* Frosted Glass Pedals */
     #${ROOT_ID} .dcgk-pedals {
-      position: fixed; right: 18px; bottom: 16px; display: flex; align-items: flex-end; gap: 16px;
+      position: fixed; right: 18px; bottom: 16px; display: flex; align-items: flex-end; gap: 14px;
     }
     #${ROOT_ID} .dcgk-pedal {
-      border: none; background: transparent; padding: 0; cursor: pointer;
-      transition: transform 0.08s ease; touch-action: none;
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      background: var(--glass-bg);
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      border-radius: 18px;
+      padding: 6px; cursor: pointer;
+      box-shadow: var(--glass-shadow);
+      transition: transform 90ms ease-out, background 120ms ease, border-color 120ms ease;
+      touch-action: none;
     }
-    #${ROOT_ID} .dcgk-pedal:active, #${ROOT_ID} .dcgk-pedal.pressed { transform: scale(0.93) translateY(3px); }
-    #${ROOT_ID} .dcgk-pedal-brake { width: 62px; height: 82px; }
+    #${ROOT_ID} .dcgk-pedal:active, #${ROOT_ID} .dcgk-pedal.pressed {
+      transform: scale(0.94) translateY(3px);
+      background: var(--glass-bg-heavy);
+      border-color: rgba(255, 255, 255, 0.34);
+    }
+    #${ROOT_ID} .dcgk-pedal-brake.pressed { border-color: rgba(255, 69, 58, 0.65); }
+    #${ROOT_ID} .dcgk-pedal-gas.pressed { border-color: rgba(48, 209, 88, 0.65); }
+    #${ROOT_ID} .dcgk-pedal-brake { width: 64px; height: 84px; }
     #${ROOT_ID} .dcgk-pedal-gas { width: 78px; height: 132px; }
 
+    /* Bottom Level Pill */
     #${ROOT_ID} .dcgk-level-pill {
-      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
-      background: linear-gradient(180deg, rgba(16,20,28,0.92), rgba(8,10,14,0.96));
-      border: 2px solid rgba(239,68,68,0.72); border-radius: 6px;
-      padding: 7px 22px; font-size: 15px; font-weight: 800; color: #fff;
-      display: flex; align-items: center; gap: 10px; box-shadow: 0 4px 16px rgba(0,0,0,0.6);
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      border-radius: 999px;
+      padding: 8px 20px; font-size: 13.5px; font-weight: 700; color: rgba(248, 250, 252, 0.96);
+      display: flex; align-items: center; gap: 10px;
+      box-shadow: var(--glass-shadow);
     }
-    #${ROOT_ID} .dcgk-lvl-num { color: #4ade80; }
-    #${ROOT_ID} .dcgk-lvl-sub { font-size: 11.5px; font-weight: 600; color: #94a3b8; border-left: 1px solid rgba(255,255,255,0.18); padding-left: 10px; }
+    #${ROOT_ID} .dcgk-lvl-num { color: var(--accent-teal); font-variant-numeric: tabular-nums; }
+    #${ROOT_ID} .dcgk-lvl-sub {
+      font-size: 12px; font-weight: 500; color: rgba(203, 213, 225, 0.78);
+      border-left: 1px solid rgba(255, 255, 255, 0.18); padding-left: 10px;
+    }
 
+    /* Result Modal Sheet (Dim Scrim + Heavy Glass Surface) */
     #${ROOT_ID} .dcgk-modal {
-      position: fixed; inset: 0; background: rgba(8,13,22,0.55);
+      position: fixed; inset: 0; background: rgba(6, 10, 18, 0.48);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
       display: flex; align-items: center; justify-content: center;
       z-index: 9998; padding: 16px; pointer-events: auto;
     }
     #${ROOT_ID} .dcgk-modal.hidden { display: none; }
     #${ROOT_ID} .dcgk-card {
-      width: 100%; max-width: 440px;
-      background: linear-gradient(180deg, rgba(22,32,46,0.96), rgba(15,23,34,0.98));
-      border: 1px solid rgba(255,255,255,0.16); border-radius: 18px;
-      padding: 22px; text-align: center; box-shadow: 0 22px 50px rgba(0,0,0,0.65);
+      width: 100%; max-width: 420px;
+      background: rgba(18, 25, 36, 0.78);
+      border: 1px solid var(--glass-border);
+      border-top-color: var(--glass-top);
+      backdrop-filter: blur(30px) saturate(190%);
+      -webkit-backdrop-filter: blur(30px) saturate(190%);
+      border-radius: 24px;
+      padding: 26px 24px; text-align: center;
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.18);
     }
     #${ROOT_ID} .dcgk-badge {
       display: inline-block; padding: 4px 12px; border-radius: 999px;
-      font-size: 11px; font-weight: 700; text-transform: uppercase;
-      background: rgba(56,189,248,0.16); color: #38bdf8;
-      border: 1px solid rgba(56,189,248,0.35); margin-bottom: 8px;
+      font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+      background: rgba(10, 132, 255, 0.18); color: #60a5fa;
+      border: 1px solid rgba(10, 132, 255, 0.35); margin-bottom: 10px;
     }
-    #${ROOT_ID} .dcgk-badge.success { background: rgba(34,197,94,0.16); color: #4ade80; border-color: rgba(34,197,94,0.4); }
-    #${ROOT_ID} .dcgk-badge.danger { background: rgba(239,68,68,0.16); color: #f87171; border-color: rgba(239,68,68,0.4); }
-    #${ROOT_ID} .dcgk-title { font-size: 20px; font-weight: 800; margin-bottom: 8px; }
-    #${ROOT_ID} .dcgk-desc { font-size: 13px; line-height: 1.5; color: #cbd5e1; margin-bottom: 16px; }
+    #${ROOT_ID} .dcgk-badge.success { background: rgba(48, 209, 88, 0.18); color: #4ade80; border-color: rgba(48, 209, 88, 0.4); }
+    #${ROOT_ID} .dcgk-badge.danger { background: rgba(255, 69, 58, 0.18); color: #ff6961; border-color: rgba(255, 69, 58, 0.4); }
+    #${ROOT_ID} .dcgk-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 8px; }
+    #${ROOT_ID} .dcgk-desc { font-size: 13.5px; line-height: 1.52; color: rgba(203, 213, 225, 0.86); margin: 0 0 20px; }
     #${ROOT_ID} .dcgk-btn-primary {
-      padding: 11px 22px; border-radius: 10px; border: none;
-      background: linear-gradient(135deg, #0ea5e9, #2563eb); color: #fff;
-      font-size: 14px; font-weight: 700; cursor: pointer;
-    }
-    #${ROOT_ID} .dcgk-btn-sec {
-      padding: 11px 16px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.2);
-      background: rgba(255,255,255,0.06); color: #e2e8f0;
+      padding: 11px 24px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.22);
+      background: var(--accent-blue); color: #fff;
       font-size: 14px; font-weight: 600; cursor: pointer;
+      box-shadow: 0 6px 18px rgba(10, 132, 255, 0.38);
+      transition: transform 100ms ease-out, filter 150ms ease;
     }
+    #${ROOT_ID} .dcgk-btn-primary:hover { filter: brightness(1.08); }
+    #${ROOT_ID} .dcgk-btn-primary:active { transform: scale(0.96); }
+    #${ROOT_ID} .dcgk-btn-sec {
+      padding: 11px 18px; border-radius: 999px; border: 1px solid var(--glass-border);
+      background: rgba(255, 255, 255, 0.08); color: #e2e8f0;
+      font-size: 14px; font-weight: 600; cursor: pointer;
+      transition: transform 100ms ease-out, background 150ms ease;
+    }
+    #${ROOT_ID} .dcgk-btn-sec:active { transform: scale(0.96); }
     #${ROOT_ID} .dcgk-actions { display: flex; gap: 10px; justify-content: center; }
 
     @media (max-width: 680px) {
-      #${ROOT_ID} .dcgk-wheel-wrap { width: 122px; height: 122px; left: 10px; bottom: 10px; }
-      #${ROOT_ID} .dcgk-pedal-brake { width: 50px; height: 66px; }
-      #${ROOT_ID} .dcgk-pedal-gas { width: 62px; height: 106px; }
-      #${ROOT_ID} .dcgk-gear-box { width: 56px; height: 108px; right: 10px; }
-      #${ROOT_ID} .dcgk-gear-box.reverse .dcgk-gear-knob { top: 54px; }
+      #${ROOT_ID} .dcgk-wheel-wrap { width: 126px; height: 126px; left: 10px; bottom: 10px; }
+      #${ROOT_ID} .dcgk-pedal-brake { width: 54px; height: 70px; border-radius: 14px; }
+      #${ROOT_ID} .dcgk-pedal-gas { width: 66px; height: 108px; border-radius: 14px; }
+      #${ROOT_ID} .dcgk-gear-box { width: 58px; height: 108px; right: 10px; border-radius: 16px; }
+      #${ROOT_ID} .dcgk-gear-box.reverse .dcgk-gear-knob { top: 47px; }
       #${ROOT_ID} .dcgk-lvl-sub { display: none; }
+    }
+
+    /* Apple Accessibility Signals */
+    @media (prefers-reduced-motion: reduce) {
+      #${ROOT_ID} .dcgk-toast,
+      #${ROOT_ID} .dcgk-circle-btn,
+      #${ROOT_ID} .dcgk-speed-btn,
+      #${ROOT_ID} .dcgk-gear-box,
+      #${ROOT_ID} .dcgk-gear-knob,
+      #${ROOT_ID} .dcgk-pedal {
+        transition: opacity 180ms ease, background 180ms ease !important;
+      }
+      #${ROOT_ID} .dcgk-toast { transform: translateX(-50%) !important; }
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      #${ROOT_ID} .dcgk-toast,
+      #${ROOT_ID} .dcgk-circle-btn,
+      #${ROOT_ID} .dcgk-speed-col,
+      #${ROOT_ID} .dcgk-mission-strip,
+      #${ROOT_ID} .dcgk-hit-box,
+      #${ROOT_ID} .dcgk-gear-box,
+      #${ROOT_ID} .dcgk-wheel-wrap,
+      #${ROOT_ID} .dcgk-pedal,
+      #${ROOT_ID} .dcgk-level-pill,
+      #${ROOT_ID} .dcgk-card,
+      #${ROOT_ID} .dcgk-modal {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        background: #141c28 !important;
+      }
+      #${ROOT_ID} .dcgk-modal { background: rgba(8, 12, 20, 0.85) !important; }
+    }
+    @media (prefers-contrast: more) {
+      #${ROOT_ID} .dcgk-circle-btn,
+      #${ROOT_ID} .dcgk-mission-strip,
+      #${ROOT_ID} .dcgk-hit-box,
+      #${ROOT_ID} .dcgk-gear-box,
+      #${ROOT_ID} .dcgk-pedal,
+      #${ROOT_ID} .dcgk-level-pill,
+      #${ROOT_ID} .dcgk-card {
+        background: #0f1520 !important;
+        border-color: rgba(255, 255, 255, 0.72) !important;
+      }
     }
   `;
 
@@ -267,6 +466,10 @@
 
   function buildWhiteDoubleCabin(THREE) {
     const truck = new THREE.Group();
+    // Separate suspended chassis group so body roll, brake/accel pitch, and heave animate independently of grounded wheels
+    const chassis = new THREE.Group();
+    truck.add(chassis);
+
     const wheels = [];
     const whitePaint = new THREE.MeshPhysicalMaterial({ color: 0xf4f7fb, roughness: 0.24, metalness: 0.12, clearcoat: 0.85, clearcoatRoughness: 0.12 });
     const darkTrim = new THREE.MeshStandardMaterial({ color: 0x1b2129, roughness: 0.72, metalness: 0.18 });
@@ -279,7 +482,7 @@
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
       m.position.set(x, y, z);
       if (shadow) { m.castShadow = true; m.receiveShadow = true; }
-      truck.add(m);
+      chassis.add(m);
       return m;
     };
 
@@ -305,15 +508,15 @@
     addBox(1.96, 0.62, 0.14, whitePaint, 0, 1.02, 2.38);
 
     const rollTop = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.68, 10), darkTrim);
-    rollTop.rotation.z = Math.PI / 2; rollTop.position.set(0, 1.92, 1.02); truck.add(rollTop);
+    rollTop.rotation.z = Math.PI / 2; rollTop.position.set(0, 1.92, 1.02); chassis.add(rollTop);
     [-0.82, 0.82].forEach(rx => {
       const p = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.72, 10), darkTrim);
-      p.position.set(rx, 1.56, 1.02); truck.add(p);
+      p.position.set(rx, 1.56, 1.02); chassis.add(p);
     });
 
     const beaconMat = new THREE.MeshStandardMaterial({ color: 0xffb020, emissive: 0xff9500, emissiveIntensity: 2.5, roughness: 0.15 });
     const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.11, 0.16, 12), beaconMat);
-    beacon.position.set(0, 2.06, 0.05); truck.add(beacon);
+    beacon.position.set(0, 2.06, 0.05); chassis.add(beacon);
 
     addBox(1.26, 0.34, 0.08, darkTrim, 0, 0.96, -2.37, false);
     addBox(2.02, 0.26, 0.22, darkTrim, 0, 0.62, -2.38, false);
@@ -354,7 +557,7 @@
     cone.rotation.x = -Math.PI / 2;
     arrow.add(cone); arrow.position.set(0, 2.85, 0); truck.add(arrow);
 
-    return { truck, fl, fr, wheels, brakeMat, revMat, beacon, arrow };
+    return { truck, chassis, fl, fr, wheels, brakeMat, revMat, beacon, arrow };
   }
 
   function injectHUD(opts) {
@@ -408,22 +611,22 @@
       </div>
       <div id="dcgk-wheel" class="dcgk-wheel-wrap dcgk-interactive">
         <svg id="dcgk-wheel-svg" viewBox="0 0 200 200">
-          <circle cx="100" cy="100" r="84" fill="none" stroke="#181c22" stroke-width="20"/>
-          <circle cx="100" cy="100" r="93" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1.5"/>
-          <rect x="96" y="8" width="8" height="16" rx="2" fill="#e2e8f0"/>
-          <path d="M24 94 L74 90 L74 118 L28 112 Z" fill="#64748b"/>
-          <path d="M176 94 L126 90 L126 118 L172 112 Z" fill="#64748b"/>
-          <path d="M86 124 L114 124 L110 176 L90 176 Z" fill="#64748b"/>
-          <circle cx="100" cy="104" r="32" fill="#1e293b" stroke="#94a3b8" stroke-width="3"/>
-          <circle cx="100" cy="104" r="13" fill="#e2e8f0"/>
+          <circle cx="100" cy="100" r="82" fill="none" stroke="rgba(18,22,28,0.88)" stroke-width="19"/>
+          <circle cx="100" cy="100" r="91" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.5"/>
+          <circle cx="100" cy="100" r="73" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+          <rect x="96" y="10" width="8" height="16" rx="3" fill="#38bdf8"/>
+          <path d="M26 94 L74 90 L74 116 L30 110 Z" fill="rgba(148,163,184,0.68)"/>
+          <path d="M174 94 L126 90 L126 116 L170 110 Z" fill="rgba(148,163,184,0.68)"/>
+          <path d="M87 122 L113 122 L109 174 L91 174 Z" fill="rgba(148,163,184,0.68)"/>
+          <circle cx="100" cy="104" r="30" fill="rgba(24,32,44,0.92)" stroke="rgba(255,255,255,0.32)" stroke-width="2.5"/>
+          <circle cx="100" cy="104" r="11" fill="rgba(241,245,249,0.85)"/>
         </svg>
       </div>
       <div class="dcgk-pedals">
         <button id="dcgk-brake" class="dcgk-pedal dcgk-pedal-brake dcgk-interactive" title="Rem (Spasi/S)">
           <svg viewBox="0 0 80 104" width="100%" height="100%">
-            <rect x="4" y="4" width="72" height="96" rx="14" fill="#11161d" stroke="#e2e8f0" stroke-width="3.5"/>
-            <rect x="10" y="10" width="60" height="84" rx="9" fill="#1e293b"/>
-            <g stroke="#e2e8f0" stroke-width="4" stroke-linecap="round">
+            <rect x="6" y="6" width="68" height="92" rx="12" fill="rgba(15,23,36,0.55)" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+            <g stroke="rgba(241,245,249,0.82)" stroke-width="3.5" stroke-linecap="round">
               <line x1="20" y1="36" x2="36" y2="26"/><line x1="60" y1="36" x2="44" y2="26"/>
               <line x1="20" y1="56" x2="36" y2="46"/><line x1="60" y1="56" x2="44" y2="46"/>
               <line x1="20" y1="76" x2="36" y2="66"/><line x1="60" y1="76" x2="44" y2="66"/>
@@ -432,9 +635,8 @@
         </button>
         <button id="dcgk-gas" class="dcgk-pedal dcgk-pedal-gas dcgk-interactive" title="Gas (W/Panah Atas)">
           <svg viewBox="0 0 96 164" width="100%" height="100%">
-            <rect x="4" y="4" width="88" height="156" rx="16" fill="#11161d" stroke="#e2e8f0" stroke-width="3.5"/>
-            <rect x="11" y="11" width="74" height="142" rx="10" fill="#1e293b"/>
-            <g stroke="#e2e8f0" stroke-width="4.5" stroke-linecap="round">
+            <rect x="6" y="6" width="84" height="152" rx="14" fill="rgba(15,23,36,0.55)" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+            <g stroke="rgba(241,245,249,0.82)" stroke-width="4" stroke-linecap="round">
               <line x1="22" y1="42" x2="42" y2="28"/><line x1="74" y1="42" x2="54" y2="28"/>
               <line x1="22" y1="72" x2="42" y2="58"/><line x1="74" y1="72" x2="54" y2="58"/>
               <line x1="22" y1="102" x2="42" y2="88"/><line x1="74" y1="102" x2="54" y2="88"/>
@@ -529,20 +731,45 @@
       cameraMode: 0,
       hits: 0,
       hitCooldown: 0,
-      shakeTime: 0,
       elapsed: 0,
       nextCp: 0,
       x: opts.spawn.x,
       z: opts.spawn.z,
       yaw: opts.spawn.yaw || 0,
       speed: 0,
+      prevSpeed: 0,
       steerInput: 0,
+      steerVisual: 0,
+      steerVel: 0,
       wheelDeg: 0,
       gas: false,
       brake: false,
       kLeft: false,
       kRight: false,
       dragging: false
+    };
+
+    // Steering grab-offset & velocity history for Apple-style 1:1 tracking + velocity handoff
+    const steerGesture = {
+      startX: 0,
+      startSteer: 0,
+      history: [] // [{ steer, t }]
+    };
+
+    // Double Cabin 2nd-order suspension spring state (pitch, body roll, vertical heave)
+    const susp = {
+      pitch: 0, pitchVel: 0,
+      roll: 0,  rollVel: 0,
+      heave: 0, heaveVel: 0
+    };
+
+    // Independent X/Y/Z 2nd-order camera springs (position + look target)
+    const camSpring = {
+      initialized: false,
+      px: 0, py: 0, pz: 0,
+      vx: 0, vy: 0, vz: 0,
+      lx: 0, ly: 0, lz: 0,
+      lvx: 0, lvy: 0, lvz: 0
     };
 
     let toastTimer = null;
@@ -576,25 +803,74 @@
       });
     }
 
+    function computeDesiredCamera(desiredOut, lookOut) {
+      const sin = Math.sin(st.yaw), cos = Math.cos(st.yaw);
+      const gy = rig.truck.position.y;
+      const spdNorm = Math.min(1, Math.abs(st.speed) / 18.0);
+      if (st.cameraMode === 0) {
+        // Dynamic chase camera: subtle speed pullback & corner look-ahead
+        const distBack = 9.4 + spdNorm * 1.1;
+        const heightUp = 4.75 + spdNorm * 0.25;
+        const latAhead = -st.steerInput * Math.min(1.1, Math.abs(st.speed) * 0.08);
+        desiredOut.set(st.x + sin * distBack, gy + heightUp, st.z + cos * distBack);
+        lookOut.set(
+          st.x - sin * (6.2 + spdNorm * 1.4) + cos * latAhead,
+          gy + 1.42,
+          st.z - cos * (6.2 + spdNorm * 1.4) - sin * latAhead
+        );
+      } else if (st.cameraMode === 1) {
+        // Hood / Bonnet camera: mounted ahead of roof beacon, inherits subtle chassis pitch/heave
+        const pitchShift = susp.pitch * 3.2;
+        desiredOut.set(st.x - sin * 1.15, gy + 1.86 + susp.heave * 0.8, st.z - cos * 1.15);
+        lookOut.set(st.x - sin * 18.0, gy + 1.25 - pitchShift, st.z - cos * 18.0);
+      } else {
+        // Elevated top-down tactical camera
+        desiredOut.set(st.x + sin * 3.5, gy + 22.0, st.z + cos * 3.5);
+        lookOut.set(st.x - sin * 2.4, gy + 0.5, st.z - cos * 2.4);
+      }
+    }
+
+    function snapCameraToDesired() {
+      const d = new THREE.Vector3();
+      const l = new THREE.Vector3();
+      computeDesiredCamera(d, l);
+      camSpring.px = d.x; camSpring.py = d.y; camSpring.pz = d.z;
+      camSpring.vx = 0;   camSpring.vy = 0;   camSpring.vz = 0;
+      camSpring.lx = l.x; camSpring.ly = l.y; camSpring.lz = l.z;
+      camSpring.lvx = 0;  camSpring.lvy = 0;  camSpring.lvz = 0;
+      camSpring.initialized = true;
+      opts.camera.position.set(d.x, d.y, d.z);
+      opts.camera.lookAt(l);
+    }
+
     function reset() {
       st.status = 'playing';
       st.gear = 'D';
       st.hits = 0;
       st.hitCooldown = 0;
-      st.shakeTime = 0;
       st.elapsed = 0;
       st.nextCp = 0;
       st.x = opts.spawn.x;
       st.z = opts.spawn.z;
       st.yaw = opts.spawn.yaw || 0;
       st.speed = 0;
+      st.prevSpeed = 0;
       st.steerInput = 0;
+      st.steerVisual = 0;
+      st.steerVel = 0;
+      st.wheelDeg = 0;
       st.gas = false;
       st.brake = false;
+      susp.pitch = susp.pitchVel = 0;
+      susp.roll = susp.rollVel = 0;
+      susp.heave = susp.heaveVel = 0;
+      rig.chassis.rotation.set(0, 0, 0);
+      rig.chassis.position.set(0, 0, 0);
       el('dcgk-modal-result').classList.add('hidden');
       syncUI();
-      rig.truck.position.set(st.x, opts.getGroundHeight(st.x, st.z), st.z);
+      rig.truck.position.set(st.x, opts.getGroundHeight(st.x, st.z) + 0.04, st.z);
       rig.truck.rotation.y = st.yaw;
+      snapCameraToDesired();
     }
 
     function finish(won) {
@@ -614,7 +890,7 @@
       if (typeof opts.onFinish === 'function') opts.onFinish({ won, hits: st.hits, elapsed: st.elapsed });
     }
 
-    // Bind UI & Keyboard Events
+    // Bind UI & Keyboard Events (instant pointer-down feedback)
     const bindPedal = (id, key) => {
       const btn = el(id);
       const down = e => { e.preventDefault(); sound.init(); if (st.status === 'playing') { st[key] = true; btn.classList.add('pressed'); } };
@@ -627,18 +903,54 @@
     bindPedal('dcgk-gas', 'gas');
     bindPedal('dcgk-brake', 'brake');
 
+    // Steering Wheel: 1:1 Grab-Offset Tracking + Rubber-Banding + Interruptible Spring Return
     const wheelEl = el('dcgk-wheel');
     wheelEl.addEventListener('pointerdown', e => {
       e.preventDefault(); sound.init();
       if (st.status !== 'playing') return;
-      st.dragging = true; wheelEl.setPointerCapture(e.pointerId);
+      st.dragging = true;
+      wheelEl.classList.add('grabbing');
+      wheelEl.setPointerCapture(e.pointerId);
+      // Respect exact grab offset from current presentation value (zero jump!)
+      steerGesture.startX = e.clientX;
+      steerGesture.startSteer = st.steerInput;
+      st.steerVel = 0;
+      steerGesture.history = [{ steer: st.steerInput, t: performance.now() }];
     });
     wheelEl.addEventListener('pointermove', e => {
       if (!st.dragging || st.status !== 'playing') return;
       const r = wheelEl.getBoundingClientRect();
-      st.steerInput = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / (r.width * 0.45)));
+      const span = Math.max(48, r.width * 0.48);
+      const raw = steerGesture.startSteer + (e.clientX - steerGesture.startX) / span;
+      // Soft rubber-banding past physical steering lock [-1, 1]
+      if (raw > 1) {
+        st.steerInput = 1;
+        st.steerVisual = 1 + rubberband(raw - 1, 0.35, 0.55);
+      } else if (raw < -1) {
+        st.steerInput = -1;
+        st.steerVisual = -1 + rubberband(raw + 1, 0.35, 0.55);
+      } else {
+        st.steerInput = raw;
+        st.steerVisual = raw;
+      }
+      const now = performance.now();
+      steerGesture.history.push({ steer: st.steerInput, t: now });
+      if (steerGesture.history.length > 6) steerGesture.history.shift();
     });
-    const relWheel = () => { st.dragging = false; };
+    const relWheel = () => {
+      if (!st.dragging) return;
+      st.dragging = false;
+      wheelEl.classList.remove('grabbing');
+      // Velocity handoff from gesture into steering return spring
+      const hist = steerGesture.history;
+      if (hist.length >= 2) {
+        const first = hist[0];
+        const last = hist[hist.length - 1];
+        const dtMs = Math.max(16, last.t - first.t);
+        const vel = ((last.steer - first.steer) / dtMs) * 1000;
+        st.steerVel = Math.max(-6, Math.min(6, vel));
+      }
+    };
     wheelEl.addEventListener('pointerup', relWheel);
     wheelEl.addEventListener('pointercancel', relWheel);
 
@@ -715,6 +1027,7 @@
 
     function update(dt) {
       const step = Math.min(0.05, dt || 0.016);
+      const reducedMotion = prefersReducedMotion();
       rig.beacon.rotation.y += step * 7;
 
       if (st.status === 'playing') {
@@ -722,16 +1035,26 @@
         const m = Math.floor(st.elapsed / 60), s = Math.floor(st.elapsed % 60);
         el('dcgk-time').textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
         if (st.hitCooldown > 0) st.hitCooldown -= step;
-        if (st.shakeTime > 0) st.shakeTime -= step;
 
+        // Interruptible steering spring (tracks 1:1 during drag, springs back to 0 on release)
         if (!st.dragging) {
-          if (st.kLeft && !st.kRight) st.steerInput = Math.max(-1, st.steerInput - step * 3.8);
-          else if (st.kRight && !st.kLeft) st.steerInput = Math.min(1, st.steerInput + step * 3.8);
-          else st.steerInput = Math.abs(st.steerInput) < 0.04 ? 0 : st.steerInput - Math.sign(st.steerInput) * step * 4.2;
+          if (st.kLeft && !st.kRight) {
+            [st.steerInput, st.steerVel] = stepSpring(st.steerInput, st.steerVel, -1, 0.95, 0.24, step);
+          } else if (st.kRight && !st.kLeft) {
+            [st.steerInput, st.steerVel] = stepSpring(st.steerInput, st.steerVel, 1, 0.95, 0.24, step);
+          } else {
+            [st.steerInput, st.steerVel] = stepSpring(st.steerInput, st.steerVel, 0, 0.90, 0.30, step);
+            if (Math.abs(st.steerInput) < 0.002 && Math.abs(st.steerVel) < 0.01) {
+              st.steerInput = 0; st.steerVel = 0;
+            }
+          }
+          st.steerInput = Math.max(-1, Math.min(1, st.steerInput));
+          st.steerVisual = st.steerInput;
         }
-        st.wheelDeg += (st.steerInput * 135 - st.wheelDeg) * Math.min(1, step * 14);
-        el('dcgk-wheel-svg').style.transform = `rotate(${st.wheelDeg}deg)`;
+        st.wheelDeg = st.steerVisual * 135;
+        el('dcgk-wheel-svg').style.transform = `rotate(${st.wheelDeg.toFixed(2)}deg)`;
 
+        st.prevSpeed = st.speed;
         const maxSpd = SPEED_LIMITS[st.speedMode];
         if (st.gas) {
           const dir = st.gear === 'D' ? 1 : -1;
@@ -761,12 +1084,24 @@
 
         const ob = checkHit();
         if (ob) {
+          const impactSpeed = Math.abs(st.speed);
           st.x = px; st.z = pz;
           const dx = st.x - ob.x, dz = st.z - ob.z, len = Math.hypot(dx, dz) || 1;
           st.x += (dx / len) * 0.45; st.z += (dz / len) * 0.45;
           st.speed *= -0.25;
+
+          // Physical suspension jolt & camera velocity impulse on impact
+          const jolt = Math.min(1.0, 0.35 + impactSpeed * 0.08);
+          susp.heaveVel -= 0.75 * jolt;
+          susp.pitchVel += (st.prevSpeed >= 0 ? 0.65 : -0.65) * jolt;
+          if (!reducedMotion) {
+            camSpring.vx += (dx / len) * 4.2 * jolt;
+            camSpring.vy += 1.6 * jolt;
+            camSpring.vz += (dz / len) * 4.2 * jolt;
+          }
+
           if (st.hitCooldown <= 0) {
-            st.hits += 1; st.hitCooldown = 1.25; st.shakeTime = 0.28;
+            st.hits += 1; st.hitCooldown = 1.25;
             syncUI(); sound.playHit();
             el('dcgk-flash').classList.add('active');
             setTimeout(() => el('dcgk-flash').classList.remove('active'), 220);
@@ -774,6 +1109,26 @@
             if (st.hits >= opts.maxHits) finish(false);
           }
         }
+
+        // Dynamic Double Cabin Suspension: Pitch (brake/accel), Body Roll (cornering), & Road Heave
+        const accelLong = (st.speed - st.prevSpeed) / step;
+        const lateralG = (st.speed * st.speed * Math.tan(steerRad)) / 22.0;
+        const motionScale = reducedMotion ? 0.35 : 1.0;
+
+        // Forward nose-dip (+X) on braking, subtle rear-squat (-X) on acceleration
+        const targetPitch = Math.max(-0.055, Math.min(0.075, -accelLong * 0.0028)) * motionScale;
+        // Outward body roll (+Z/-Z) proportional to lateral cornering force
+        const targetRoll = Math.max(-0.085, Math.min(0.085, -lateralG * 0.022)) * motionScale;
+        // Subtle road texture micro-heave proportional to speed
+        const roadRipple = Math.min(1, Math.abs(st.speed) / 10) * Math.sin(st.elapsed * 14.5) * 0.012 * motionScale;
+
+        [susp.pitch, susp.pitchVel] = stepSpring(susp.pitch, susp.pitchVel, targetPitch, 0.72, 0.36, step);
+        [susp.roll,  susp.rollVel]  = stepSpring(susp.roll,  susp.rollVel,  targetRoll,  0.70, 0.40, step);
+        [susp.heave, susp.heaveVel] = stepSpring(susp.heave, susp.heaveVel, roadRipple,  0.66, 0.28, step);
+
+        rig.chassis.rotation.x = susp.pitch;
+        rig.chassis.rotation.z = susp.roll;
+        rig.chassis.position.y = Math.max(-0.09, Math.min(0.09, susp.heave));
 
         const groundY = opts.getGroundHeight(st.x, st.z);
         rig.truck.position.set(st.x, groundY + 0.04, st.z);
@@ -808,31 +1163,34 @@
         sound.updateEngine(0, false, false);
       }
 
-      // Smooth Camera Follow
-      const sin = Math.sin(st.yaw), cos = Math.cos(st.yaw);
-      const gy = rig.truck.position.y;
+      // 2nd-Order Spring-Damped Follow Camera (Independent X, Y, Z Springs)
       const desired = new THREE.Vector3();
       const look = new THREE.Vector3();
-      if (st.cameraMode === 0) {
-        desired.set(st.x + sin * 9.6, gy + 4.9, st.z + cos * 9.6);
-        look.set(st.x - sin * 6.0, gy + 1.4, st.z - cos * 6.0);
-      } else if (st.cameraMode === 1) {
-        desired.set(st.x - sin * 0.35, gy + 2.0, st.z - cos * 0.35);
-        look.set(st.x - sin * 14, gy + 1.35, st.z - cos * 14);
+      computeDesiredCamera(desired, look);
+
+      if (!camSpring.initialized) {
+        snapCameraToDesired();
       } else {
-        desired.set(st.x + sin * 3.5, gy + 22, st.z + cos * 3.5);
-        look.set(st.x - sin * 2, gy + 0.5, st.z - cos * 2);
+        const posResp = st.cameraMode === 1 ? 0.14 : (st.cameraMode === 2 ? 0.38 : 0.36);
+        const posDamp = st.cameraMode === 1 ? 1.0  : (st.cameraMode === 2 ? 0.96 : 0.92);
+        const lookResp = st.cameraMode === 1 ? 0.12 : 0.22;
+
+        [camSpring.px, camSpring.vx]   = stepSpring(camSpring.px, camSpring.vx, desired.x, posDamp, posResp, step);
+        [camSpring.py, camSpring.vy]   = stepSpring(camSpring.py, camSpring.vy, desired.y, posDamp, posResp, step);
+        [camSpring.pz, camSpring.vz]   = stepSpring(camSpring.pz, camSpring.vz, desired.z, posDamp, posResp, step);
+
+        [camSpring.lx, camSpring.lvx]  = stepSpring(camSpring.lx, camSpring.lvx, look.x, 1.0, lookResp, step);
+        [camSpring.ly, camSpring.lvy]  = stepSpring(camSpring.ly, camSpring.lvy, look.y, 1.0, lookResp, step);
+        [camSpring.lz, camSpring.lvz]  = stepSpring(camSpring.lz, camSpring.lvz, look.z, 1.0, lookResp, step);
+
+        opts.camera.position.set(camSpring.px, camSpring.py, camSpring.pz);
+        opts.camera.lookAt(camSpring.lx, camSpring.ly, camSpring.lz);
       }
-      if (st.shakeTime > 0) {
-        desired.x += (Math.random() - 0.5) * 0.4;
-        desired.y += (Math.random() - 0.5) * 0.3;
-      }
-      opts.camera.position.lerp(desired, Math.min(1, step * 8.5));
-      opts.camera.lookAt(look);
     }
 
     return {
       truck: rig.truck,
+      chassis: rig.chassis,
       update,
       reset,
       addColliderMesh(mesh) {
