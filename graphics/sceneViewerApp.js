@@ -46,6 +46,7 @@
     wall_cream:      [0.88, 0.86, 0.80, 5],
     wall_light_grey: [0.78, 0.80, 0.82, 5],
     wall_industrial: [0.68, 0.70, 0.72, 5],
+    wall_brick:      [0.60, 0.33, 0.24, 5],
     window_glass:    [0.15, 0.25, 0.36, 10],
     roof_silver:     [0.67, 0.71, 0.76, 6],
     roof_bright:     [0.80, 0.83, 0.87, 6],
@@ -81,6 +82,9 @@
     wash_wet_slab:   [0.36, 0.39, 0.42, 1],
     wash_tank:       [0.24, 0.50, 0.72, 6],
   };
+
+  // Foliage tessellation: 1 = 32 tris per puff (low-end GPUs), 2 = 128 tris per puff (default, smoother crowns)
+  const FOLIAGE_SUBDIV = 2;
 
   class GeometryBuilder {
     constructor() {
@@ -189,7 +193,7 @@
       }
     }
 
-    addFoliageCluster(cx, cy, cz, rx, ry, rz, matKey) {
+    addFoliageCluster(cx, cy, cz, rx, ry, rz, matKey, subdiv = FOLIAGE_SUBDIV) {
       // Smooth subdivided octahedron puff (32 tris) with organic radial perturbation & crown AO gradient
       const baseV = [
         [0, 1, 0], [1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 0, -1], [0, -1, 0]
@@ -211,15 +215,27 @@
         midCache.set(k, idx);
         return idx;
       };
-      const tris = [];
+      let tris = [];
       for (const [a, b, c] of baseT) {
         const ab = getMid(a, b), bc = getMid(b, c), ca = getMid(c, a);
         tris.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
       }
+      // Procedural refinement: extra subdivision passes for a rounder, less faceted crown
+      for (let pass = 1; pass < subdiv; pass++) {
+        const next = [];
+        for (const [a, b, c] of tris) {
+          const ab = getMid(a, b), bc = getMid(b, c), ca = getMid(c, a);
+          next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+        }
+        tris = next;
+      }
       const m = MATS[matKey];
       const phase = cx * 0.7 + cz * 1.1;
+      // Deterministic 3D hash -> leafy irregularity. Shared vertices get the same value, so no seams.
+      const hash3 = (x, y, z) => { const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7 + phase) * 43758.5453; return s - Math.floor(s); };
       const pts = verts.map(([vx, vy, vz]) => {
-        const bump = 1.0 + 0.17 * Math.sin(vx * 4.2 + phase) * Math.cos(vz * 4.5 - phase) + 0.10 * Math.sin(vy * 5.0 + cx);
+        const lumps = 0.11 * (hash3(vx * 3.1, vy * 3.1, vz * 3.1) - 0.5) + 0.06 * (hash3(vx * 7.3, vy * 7.3, vz * 7.3) - 0.5);
+        const bump = 1.0 + 0.17 * Math.sin(vx * 4.2 + phase) * Math.cos(vz * 4.5 - phase) + 0.10 * Math.sin(vy * 5.0 + cx) + lumps;
         const squashY = vy < 0 ? ry * 0.72 : ry;
         return [cx + vx * rx * bump, cy + vy * squashY * bump, cz + vz * rz * bump];
       });
@@ -305,9 +321,24 @@
         this.addQuad(c0, c1, c2, c3, 'wall_light_grey');
 
         // Rooftop industrial HVAC / exhaust vents on non-solar mid/large buildings
-        if (!hasSolar && width >= 14.0) {
-          const ventPos = tx(width * 0.22, ry0 + roofH * 0.58, depth * 0.22);
-          this.addBox(ventPos[0], ventPos[1], ventPos[2], 1.4, 0.75, 1.2, angleDeg, 'wall_industrial');
+        // Procedural rooftop plant: rule-based row of AC units (count scales with roof length)
+        // with a stack on every second unit. Heights follow the gable slope so nothing floats.
+        if (!hasSolar && width >= 8.0) {
+          const unitCols = Math.max(1, Math.floor(width / 9.0));
+          for (let ui = 0; ui < unitCols; ui++) {
+            const fx = -0.5 + (ui + 0.5) / unitCols;
+            const lx = width * fx * 0.9;
+            const lz = depth * (ui % 2 ? 0.22 : -0.22);
+            const surfY = ry0 + roofH * Math.max(0, 1 - Math.abs(lz) / hd);
+            const unit = tx(lx, surfY + 0.375, lz);
+            this.addBox(unit[0], unit[1], unit[2], 1.6, 0.75, 1.2, angleDeg, 'wall_industrial');
+            if (ui % 2 === 0) {
+              const sz = lz - 1.1;
+              const sBase = ry0 + roofH * Math.max(0, 1 - Math.abs(sz) / hd) - 0.2;
+              const st = tx(lx + 1.2, sBase, sz);
+              this.addCylinder(st[0], st[1], st[2], 0.22, 0.22, 1.6 + roofH * 0.2, 8, 'metal_post');
+            }
+          }
         }
 
         if (hasSolar) {
@@ -411,6 +442,14 @@
       this.addFoliageCluster(wx + 1.25 * sc, topY - 0.15 * sc, wz + 0.65 * sc, 1.75 * sc, 1.45 * sc, 1.65 * sc, mAlt);
       this.addFoliageCluster(wx - 1.15 * sc, topY - 0.10 * sc, wz + 0.75 * sc, 1.65 * sc, 1.40 * sc, 1.70 * sc, mMain);
       this.addFoliageCluster(wx + 0.15 * sc, topY - 0.25 * sc, wz - 1.15 * sc, 1.80 * sc, 1.50 * sc, 1.60 * sc, mAlt);
+      // Procedural leaf sprigs: small puffs on a jittered ring so the silhouette is ragged, not a ball
+      const sprigs = 3 + Math.floor(rand() * 2);
+      for (let i = 0; i < sprigs; i++) {
+        const a = (i / sprigs) * Math.PI * 2 + randRange(-0.3, 0.3);
+        const d = 2.7 * sc;
+        this.addFoliageCluster(wx + Math.cos(a) * d, topY - 0.4 * sc + randRange(-0.2, 0.5) * sc, wz + Math.sin(a) * d,
+          0.95 * sc, 0.78 * sc, 0.92 * sc, i % 2 ? mAlt : mMain, 1);
+      }
     }
 
     // Signature Starbucks-inspired Coffeehouse with circular green siren medallion logo & drive-thru
@@ -804,8 +843,8 @@
       // Z08 MABES (Eastern operational complex)
       [272,182,22,11,30,3.0,1.4,'hip','roof_red','wall_cream',false],
       [294,200,26,15,37,3.8,1.7,'gable','roof_bright','wall_light_grey',false],
-      [292,220,24,14,37,3.8,1.6,'gable','roof_silver','wall_industrial',false],
-      [322,236,28,16,37,4.2,1.8,'gable','roof_slate','wall_industrial',false],
+      [292,220,24,14,37,3.8,1.6,'gable','roof_silver','wall_brick',false],
+      [322,236,28,16,37,4.2,1.8,'gable','roof_slate','wall_brick',false],
       [346,212,30,22,127,4.6,2.0,'gable','roof_silver','wall_industrial',false],
       [316,256,20,14,37,3.5,1.5,'gable','roof_charcoal','wall_industrial',false],
       // Z09 (4 blocks top to bottom): CAMP BOSS, CAMP 2, CAMP 18, CAMP 3
@@ -1651,17 +1690,9 @@
       let eye, camTarget, nearPlane, farPlane, fovRad;
 
       if (state.driveMode && threeCamera) {
-        const gs = gameplay ? gameplay.getState() : null;
-        if (gs && gs.cameraMode === 1) {
-          // Hood / Bonnet Camera: place cleanly ahead of the roof beacon on the windshield edge
-          const s = Math.sin(gs.yaw), c = Math.cos(gs.yaw);
-          const gy = gameplay.truck ? gameplay.truck.position.y : 0.21;
-          eye = [gs.x - s * 1.15, gy + 1.86, gs.z - c * 1.15];
-          camTarget = [gs.x - s * 18.0, gy + 1.25, gs.z - c * 18.0];
-        } else {
-          eye = [threeCamera.position.x, threeCamera.position.y, threeCamera.position.z];
-          camTarget = [threeCamera.target.x, threeCamera.target.y, threeCamera.target.z];
-        }
+        // All 3 driving camera modes (Chase, Hood, Top) are spring-damped in double_cabin_gameplay_kit.js
+        eye = [threeCamera.position.x, threeCamera.position.y, threeCamera.position.z];
+        camTarget = [threeCamera.target.x, threeCamera.target.y, threeCamera.target.z];
         nearPlane = 0.28;
         farPlane = 950.0;
         fovRad = 52 * Math.PI / 180;

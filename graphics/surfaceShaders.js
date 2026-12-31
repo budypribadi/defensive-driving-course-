@@ -274,7 +274,8 @@
       float curZ = proj.z - bias;
       float radius = uShadowParams.w;
 
-      float ang = hash21(floor(gl_FragCoord.xy)) * 6.2831853;
+      // Interleaved Gradient Noise: better spatial spread than hash21, so the PCF rotation reads as less grainy
+      float ang = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
       float ca = cos(ang), sa = sin(ang);
       mat2 rot = mat2(ca, -sa, sa, ca);
 
@@ -536,6 +537,20 @@
         float coursePos = fract(vWorldPos.y / 1.45);
         float courseGroove = (1.0 - abs(geoN.y)) * (1.0 - smoothstep(0.02, 0.06, min(coursePos, 1.0 - coursePos)));
 
+        // Procedural running-bond brick (brick facades only; detected by red dominance in vertex colour)
+        float brickMortar = 0.0;
+        float isBrick = step(0.15, vCol.r - vCol.g);
+        if (isBrick > 0.5) {
+          float yRow = vWorldPos.y / 0.24;
+          float row = floor(yRow);
+          float xa = (vWorldPos.x + vWorldPos.z) / 0.48 + 0.5 * mod(row, 2.0);
+          float bx = fract(xa), by = fract(yRow);
+          float mortarDist = min(min(bx, 1.0 - bx) * 0.48, min(by, 1.0 - by) * 0.24);
+          brickMortar = 1.0 - smoothstep(0.008, 0.018, mortarDist);
+          float brickId = hash21(vec2(floor(xa), row));
+          albedo *= mix(0.80, 1.16, brickId);
+          albedo = mix(albedo, sRGBToLinear(vec3(0.70, 0.68, 0.64)), brickMortar * 0.85);
+        }
         albedo *= mix(0.88, 1.05, stain);
         albedo *= (1.0 - courseGroove * 0.18);
         albedo = mix(albedo, albedo * vec3(0.68, 0.66, 0.60), baseDamp * 0.52);
@@ -544,6 +559,7 @@
         }
         roughness = mix(0.92, 0.78, heightVal);
         roughness = mix(roughness, 0.42, baseDamp * 0.55);
+        roughness = mix(roughness, 0.97, brickMortar);
         debugNoiseVis = stain * 0.55 + baseDamp * 0.45;
       } else if (matId == 6) {
         // CORRUGATED SPANDEK METAL & CLAY TILE ROOFS: Crisp directional ribs with distance specular anti-aliasing
